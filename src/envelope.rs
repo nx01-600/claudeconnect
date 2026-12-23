@@ -57,6 +57,23 @@ pub struct Envelope {
     pub reply_to: Option<String>,
 }
 
+impl Envelope {
+    pub fn new(room: &str, from: Member, kind: &str, text: String) -> Self {
+        Self {
+            id: crate::store::random_hex(6),
+            room: room.into(),
+            from,
+            to: None,
+            ts: crate::store::now(),
+            kind: kind.into(),
+            topic: None,
+            text,
+            files: vec![],
+            reply_to: None,
+        }
+    }
+}
+
 /// Everything needed to join a room, pasted between people as one line of text.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Ticket {

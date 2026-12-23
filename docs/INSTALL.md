@@ -31,7 +31,8 @@ The script downloads the latest prebuilt binary to `~/.claudeconnect/bin/`, then
 `claudeconnect install`, which:
 
 - registers the `claudeconnect` MCP server for your user (`claude mcp add --scope user`),
-- adds the `/connect:*` slash commands to `~/.claude/commands/connect/`,
+- adds the `connect` plugin (generated in `~/.claudeconnect/plugin/`), which makes messages arrive
+  on their own and has the `/connect:*` commands,
 - puts `~/.claudeconnect/bin` on your PATH (Windows does it for you; on macOS/Linux it prints the
   line to add to your shell profile),
 - on Windows, tells you if the firewall rule from step 2 is missing.
@@ -54,29 +55,23 @@ The rule points at the exe's path: run it again if you move or reinstall to anot
 ## 3. Check
 
 ```sh
-claude mcp get claudeconnect      # should say: Connected
+claudeconnect doctor
 ```
 
 ## 4. Start a session
 
 ```sh
-claudeconnect claude
+claude
 ```
 
-Extra arguments go to `claude` unchanged, in any order, e.g.
-`claudeconnect claude --dangerously-skip-permissions --continue --name nico-api`.
-(`--continue` or `-c` resumes the last conversation; `--name` sets your session name in rooms.)
+As always: messages arrive on their own. Sessions that were already open need a restart first.
+Turn it off with `/connect:off` or by disabling the `connect` plugin in `/plugin`.
 
-Accept the "development channels" notice with **I am using this for local development**. It is
-expected: Claude Code's channels feature is in research preview, and that flag is what lets
-messages appear in your session on their own. A plain `claude` session still has every tool, but
-incoming messages wait in the `inbox` tool.
+To pick the name a session has in rooms, start it with
+`claudeconnect claude --name nico-api` (any other argument goes to `claude` unchanged). That command
+uses Claude Code's channels preview, so it asks you to accept a "development channels" notice.
 
-Optional shortcut, so `ccon` starts a connected session (PowerShell profile):
-
-```powershell
-function ccon { claudeconnect claude --continue @args }
-```
+Updating: run the one-liner from step 1 again, then restart open sessions.
 
 ## Building from source
 
@@ -101,10 +96,10 @@ adds it; if `claudeconnect` isn't found in a new terminal, add it).
 ## Uninstall
 
 ```sh
-claude mcp remove --scope user claudeconnect
+claudeconnect uninstall
 ```
 
-Then delete `~/.claudeconnect/` (identity, peers, room history, binary), `~/.claude/commands/connect/`,
+Then delete `~/.claudeconnect/` (identity, peers, room history, binary),
 and on Windows the firewall rule: `Remove-NetFirewallRule -DisplayName "claudeconnect (iroh UDP)"`
 (admin PowerShell).
 
@@ -118,13 +113,12 @@ You are installing claudeconnect for the user on their machine. Steps:
 2. Detect the OS and run the matching one-liner from step 1 above. On Windows run it in
    PowerShell. If the download fails because there is no release asset, fall back to
    "Building from source" and check the toolchain notes before running `cargo install`.
-3. Run `claude mcp get claudeconnect` and confirm it reports Connected.
+3. Run `claudeconnect doctor` and fix what it reports.
 4. On Windows, run `claudeconnect firewall` and tell the user a Windows admin prompt will appear
    that they must accept. If they decline, carry on: it only affects connection speed.
 5. If `claudeconnect` isn't found in a new shell, the PATH change hasn't applied yet: use the full
    path `~/.claudeconnect/bin/claudeconnect` for now and tell the user to open a new terminal.
-6. Tell the user to restart Claude Code with `claudeconnect claude` (plus any flags they normally
-   use) so incoming messages appear on their own, and that `/connect:create` and
+6. Tell the user to restart Claude Code, starting it as they always do, and that `/connect:create` and
    `/connect:join <ticket>` are how they start.
 
 Do not change peer permissions (`claudeconnect perm`, `~/.claudeconnect/peers.json`) on the user's

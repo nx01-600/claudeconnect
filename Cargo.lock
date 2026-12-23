@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "claudeconnect"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "data-encoding",
@@ -266,6 +266,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

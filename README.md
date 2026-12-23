@@ -8,6 +8,8 @@ Claude account behind each session.
 
 - **Direct connections** over [iroh](https://iroh.computer) (NAT hole punching; public relays
   are used only to find each other, or as an encrypted fallback when a direct path is impossible).
+- **Always on**: messages arrive in any normal `claude` session, with one switch to turn it off.
+- **Nothing gets lost**: dropped connections are redialed, and messages for someone offline wait.
 - **Rooms** joined by pasting a ticket, with a name and machine id for every session.
 - **Share** text, images, context, memories, and custom topics any plugin can publish.
 - **Live status, heads-up warnings, and a local journal** of everything exchanged.
@@ -45,19 +47,20 @@ Building from source, uninstalling, and Windows toolchain notes: [docs/INSTALL.m
 
 ## Use
 
-Start Claude Code through the launcher (extra arguments go straight to `claude`):
+Start Claude Code as always, with `claude`. Messages from your rooms reach the session on their
+own, even while it is idle, and a session goes back by itself to the rooms it was in.
 
-```sh
-claudeconnect claude
-claudeconnect claude --dangerously-skip-permissions --continue --name nico-api
-```
+This works through the `connect` plugin that `claudeconnect install` adds: Claude Code runs its
+monitor (`claudeconnect listen`) next to every interactive session, and each message arrives as an
+event. No flags, wrappers or startup prompts.
 
-Channels, the Claude Code feature that lets claudeconnect push messages into a running session,
-are a research preview. Until custom channels are allowlisted, sessions must start with
-`--dangerously-load-development-channels server:claudeconnect`, which the launcher adds for you.
-Without it the tools still work, and incoming messages wait in the `inbox` tool.
+To stop it, use any of these:
 
-Then just ask Claude ("create a room", "join this ticket: cc1...", "tell the room the API is
+- `/connect:off` or `claudeconnect off`: messages only wait in the inbox. Applies to every session
+  on the machine, at once. `/connect:on` or `claudeconnect on` turns it back on.
+- Disable the `connect` plugin in `/plugin`.
+
+Just ask Claude ("create a room", "join this ticket: cc1...", "tell the room the API is
 ready", "delegate the migration to ana-backend"), or use the commands:
 
 | Command | What it does |
@@ -69,12 +72,22 @@ ready", "delegate the migration to ana-backend"), or use the commands:
 | `/connect:send <text>` | message the room |
 | `/connect:perm <request>` | change what a peer may do |
 | `/connect:leave [name]` | leave a room |
+| `/connect:on`, `/connect:off` | receive messages on their own, or only in the inbox |
+
+If something doesn't work, `claudeconnect doctor` says what is missing.
+
+## Offline people
+
+A message for someone who is offline is saved and delivered when both sessions are open again,
+for up to 7 days (up to 1 MB each, 200 in total). Statuses and warnings are not kept, since they
+would be out of date. Someone who drops is redialed for about an hour, and links up on their own
+whenever they return. Only a new member or someone leaving the room interrupts Claude.
 
 ## Status line and machine name
 
 Every running session writes a heartbeat to `~/.claudeconnect/live/<session>.json` every 5 seconds
-(`name`, `project`, `channel`, `rooms`, `ts`), so a status line can show whether claudeconnect is
-active and whether messages are pushed live (`channel: true`). Treat files older than 15 seconds as gone.
+(`name`, `project`, `channel`, `rooms`, `ts`, and private fields for its own listener), so a status line can show whether claudeconnect is
+active and whether messages arrive on their own (`channel: true`). Treat files older than 15 seconds as gone.
 
 Peers see your machine by its hostname. Change it with `claudeconnect pc-name "Nico desktop"`.
 
@@ -106,10 +119,13 @@ with the `journal` tool.
 - Only information travels. Attachments can only be files inside the current project.
 - New peers start `untrusted` with `delegate=manual`. Manual approval is a real dialog you answer;
   if your Claude Code client can't show it, the delegation is declined instead of left to the model.
-- `~/.claudeconnect/rooms.json` stores room secrets in plain text, like SSH keys in your profile:
+- `~/.claudeconnect/sessions/` stores keys, room secrets and unsent messages in plain text, like SSH keys in your profile:
   anyone with access to your user account can rejoin those rooms.
 - A session only creates its identity (`~/.claudeconnect/sessions/`) the first time it uses a
-  claudeconnect tool.
+  claudeconnect tool. It goes online by itself only if it is still in a room.
+- In a message event, the first line starts with the trust level you gave the sender, and everything
+  they wrote is on lines starting with `|`, so a message can't pass for something else.
+- The listener reads from its session over a loopback port, protected by a random token.
 
 ## How it works
 

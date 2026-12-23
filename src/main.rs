@@ -1,22 +1,28 @@
 mod envelope;
+mod listen;
 mod mcp;
 mod net;
 mod store;
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const HELP: &str = "claudeconnect: peer-to-peer rooms for Claude Code sessions
 
 USAGE:
-  claudeconnect install              register the MCP server and the /connect:* commands for your user
-  claudeconnect claude [--name N] [claude args...]
-                                     start Claude Code with claudeconnect messages enabled
+  claudeconnect install              register the MCP server and the `connect` plugin for your user
+  claudeconnect uninstall            undo install (keeps your identity, peers and room history)
+  claudeconnect on | off             messages arrive on their own in every session, or only in the inbox
+  claudeconnect doctor               check that everything needed is in place
   claudeconnect firewall             Windows: allow direct incoming connections (asks for admin)
   claudeconnect peers                list known peers and their permissions
   claudeconnect perm <peer> k=v...   set receive=on|off trust=trusted|untrusted delegate=off|manual|auto topics=a,b
   claudeconnect rooms                room history
   claudeconnect pc-name [name]       show or set the machine name peers see
-  claudeconnect mcp                  run the MCP server (Claude Code does this for you)";
+  claudeconnect claude [--name N] [claude args...]
+                                     start Claude Code with another session name, or through its
+                                     channels preview. Not needed to receive messages
+  claudeconnect mcp | listen         run by Claude Code, not by you";
 
 const COMMANDS: &[(&str, &str)] = &[
     ("create", "Create a claudeconnect room named \"$ARGUMENTS\" (or a default name if empty) with room_create, then show me the ticket."),
@@ -26,15 +32,26 @@ const COMMANDS: &[(&str, &str)] = &[
     ("send", "Send this to my claudeconnect room with the send tool, exactly as written: $ARGUMENTS"),
     ("perm", "Change claudeconnect permissions with the perm tool. Request: $ARGUMENTS"),
     ("leave", "Leave the claudeconnect room \"$ARGUMENTS\" with room_leave."),
+    ("on", "Turn on automatic claudeconnect messages with the listen tool (on: true)."),
+    ("off", "Turn off automatic claudeconnect messages with the listen tool (on: false)."),
 ];
 
-#[tokio::main]
+// Two threads are plenty: one of these runs in every open session.
+#[tokio::main(worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         None | Some("mcp") => mcp::run().await,
         Some("claude") => launch(&args[1..]),
+        Some("listen") => listen::run().await,
         Some("install") => install(),
+        Some("uninstall") => uninstall(),
+        Some("doctor") => doctor(),
+        Some(s @ ("on" | "off")) => {
+            store::set_listening(s == "on")?;
+            println!("{}", if s == "on" { "On: messages arrive on their own in every session." } else { "Off: messages wait in the inbox, and new sessions don't return to their rooms on their own." });
+            Ok(())
+        }
         Some("firewall") => firewall(),
         Some("peers") => {
             for (id, p) in store::load_peers() {
@@ -48,12 +65,13 @@ async fn main() -> anyhow::Result<()> {
                 .iter()
                 .map(|s| s.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())).ok_or_else(|| anyhow::anyhow!("expected key=value, got {s}")))
                 .collect::<anyhow::Result<_>>()?;
-            let mut peers = store::load_peers();
-            let id = store::find_peer(&peers, peer)?;
-            let p = peers.get_mut(&id).expect("found above");
-            p.apply(&settings)?;
-            println!("{}: receive={} trust={:?} delegate={:?}", p.name, p.receive, p.trust, p.effective_delegate());
-            store::save_peers(&peers)
+            store::update_peers(|peers| {
+                let id = store::find_peer(peers, peer)?;
+                let p = peers.get_mut(&id).expect("found above");
+                p.apply(&settings)?;
+                println!("{}: receive={} trust={:?} delegate={:?}", p.name, p.receive, p.trust, p.effective_delegate());
+                Ok(())
+            })
         }
         Some("pc-name") => {
             if let Some(name) = args.get(1) {
@@ -65,7 +83,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Some("rooms") => {
-            for (id, r) in store::load_rooms() {
+            for (id, r) in store::all_rooms() {
                 let names: Vec<_> = r.members.iter().map(|(m, _)| m.name.as_str()).collect();
                 println!("{id}  {:<20} session={:<24} members={}", r.name, r.session, names.join(", "));
             }
@@ -165,26 +183,94 @@ fn ensure_on_path(dir: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+const PLUGIN: &str = "connect@claudeconnect";
+
+fn claude(args: &[&str]) -> anyhow::Result<std::process::Output> {
+    Command::new("claude").args(args).output().map_err(|e| anyhow::anyhow!("couldn't run `claude` ({e}). Install Claude Code first: https://code.claude.com"))
+}
+
+fn claude_ok(args: &[&str]) -> anyhow::Result<()> {
+    let out = claude(args)?;
+    if !out.status.success() {
+        anyhow::bail!("claude {} failed: {}{}", args.join(" "), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+    Ok(())
+}
+
+/// Is the plugin installed, and if so, is it enabled?
+fn plugin_enabled() -> anyhow::Result<Option<bool>> {
+    let out = claude(&["plugin", "list", "--json"])?;
+    let list: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    Ok(list.as_array().into_iter().flatten().find(|p| p["id"] == PLUGIN).map(|p| p["enabled"] == true))
+}
+
+/// Write the plugin (and the one-plugin marketplace Claude Code installs it from) to
+/// `~/.claudeconnect/plugin/`. It is generated because the monitor needs this exe's full path:
+/// a PATH change doesn't reach terminals that are already open.
+fn write_plugin(root: &Path, exe: &Path) -> anyhow::Result<()> {
+    let version = env!("CARGO_PKG_VERSION");
+    let about = "Messages from your claudeconnect rooms arrive on their own. Disable it to stop them.";
+    let dir = root.join("connect");
+    let write = |path: PathBuf, text: String| -> anyhow::Result<()> {
+        std::fs::create_dir_all(path.parent().expect("has a parent"))?;
+        Ok(std::fs::write(path, text)?)
+    };
+    let json = |v: serde_json::Value| serde_json::to_string_pretty(&v);
+    write(
+        root.join(".claude-plugin").join("marketplace.json"),
+        json(serde_json::json!({"name": "claudeconnect", "owner": {"name": "claudeconnect"},
+            "plugins": [{"name": "connect", "source": "./connect", "version": version, "description": about}]}))?,
+    )?;
+    write(dir.join(".claude-plugin").join("plugin.json"), json(serde_json::json!({"name": "connect", "version": version, "description": about}))?)?;
+    // Forward slashes: on Windows the command runs in Git Bash.
+    let exe = exe.display().to_string().replace('\\', "/");
+    write(
+        dir.join("monitors").join("monitors.json"),
+        json(serde_json::json!([{"name": "claudeconnect", "command": format!("\"{exe}\" listen"), "description": "claudeconnect messages"}]))?,
+    )?;
+    for (name, prompt) in COMMANDS {
+        write(dir.join("commands").join(format!("{name}.md")), format!("---\ndescription: claudeconnect {name}\n---\n{prompt}\n"))?;
+    }
+    Ok(())
+}
+
+/// Versions before 0.3 put the commands in `~/.claude/commands/connect/`; the plugin has them now.
+/// Only removes files that version wrote.
+fn remove_old_commands() {
+    let Some(home) = store::home().parent().map(Path::to_path_buf) else { return };
+    let dir = home.join(".claude").join("commands").join("connect");
+    for (name, _) in COMMANDS {
+        let file = dir.join(format!("{name}.md"));
+        if std::fs::read_to_string(&file).is_ok_and(|t| t.starts_with(&format!("---\ndescription: claudeconnect {name}\n"))) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+    let _ = std::fs::remove_dir(dir); // only if empty
+}
+
 fn install() -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
-    let _ = Command::new("claude").args(["mcp", "remove", "--scope", "user", "claudeconnect"]).output();
-    let out = Command::new("claude")
-        .args(["mcp", "add", "--scope", "user", "claudeconnect", "--"])
-        .arg(&exe)
-        .output()
-        .map_err(|e| anyhow::anyhow!("couldn't run `claude` ({e}). Install Claude Code first: https://code.claude.com"))?;
-    if !out.status.success() {
-        anyhow::bail!("claude mcp add failed: {}", String::from_utf8_lossy(&out.stderr));
-    }
+    let _ = claude(&["mcp", "remove", "--scope", "user", "claudeconnect"]);
+    claude_ok(&["mcp", "add", "--scope", "user", "claudeconnect", "--", &exe.to_string_lossy()])?;
     println!("[ok] MCP server `claudeconnect` -> {}", exe.display());
 
-    let home = store::home().parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    let dir = home.join(".claude").join("commands").join("connect");
-    std::fs::create_dir_all(&dir)?;
-    for (name, prompt) in COMMANDS {
-        std::fs::write(dir.join(format!("{name}.md")), format!("---\ndescription: claudeconnect {name}\n---\n{prompt}\n"))?;
+    let root = store::home().join("plugin");
+    write_plugin(&root, &exe)?;
+    if plugin_enabled()?.is_some() {
+        // Reinstalled so a changed exe path applies too. A plugin the user disabled stays disabled.
+        let enabled = plugin_enabled()? == Some(true);
+        claude_ok(&["plugin", "marketplace", "update", "claudeconnect"])?;
+        claude_ok(&["plugin", "uninstall", PLUGIN])?;
+        claude_ok(&["plugin", "install", PLUGIN])?;
+        if !enabled {
+            claude_ok(&["plugin", "disable", PLUGIN])?;
+        }
+    } else {
+        claude_ok(&["plugin", "marketplace", "add", &root.to_string_lossy()])?;
+        claude_ok(&["plugin", "install", PLUGIN])?;
     }
-    println!("[ok] Commands /connect:{}", COMMANDS.iter().map(|c| c.0).collect::<Vec<_>>().join(", /connect:"));
+    remove_old_commands();
+    println!("[ok] Plugin `connect`: messages arrive on their own, commands /connect:{}", COMMANDS.iter().map(|c| c.0).collect::<Vec<_>>().join(", /connect:"));
 
     if let Some(bin) = exe.parent() {
         ensure_on_path(bin)?;
@@ -193,6 +279,55 @@ fn install() -> anyhow::Result<()> {
         println!("[!] No firewall rule yet: direct connections may fall back to slower relays.");
         println!("    Run `claudeconnect firewall` (asks for admin) to fix it.");
     }
-    println!("\nDone. Start a session with: claudeconnect claude");
+    println!("\nDone. Restart open Claude Code sessions, then start them as always, with `claude`.");
     Ok(())
+}
+
+fn uninstall() -> anyhow::Result<()> {
+    for args in [&["plugin", "uninstall", PLUGIN][..], &["plugin", "marketplace", "remove", "claudeconnect"], &["mcp", "remove", "--scope", "user", "claudeconnect"]] {
+        match claude_ok(args) {
+            Ok(()) => println!("[ok] claude {}", args.join(" ")),
+            Err(e) => println!("[!] {e:#}"),
+        }
+    }
+    remove_old_commands();
+    println!("Your identity, peers and room history stay in {}. Delete that folder to remove them too.", store::home().display());
+    Ok(())
+}
+
+fn doctor() -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?;
+    let check = |ok: bool, good: &str, fix: &str| println!("{}", if ok { format!("[ok] {good}") } else { format!("[!]  {fix}") });
+    println!("claudeconnect {} ({})", env!("CARGO_PKG_VERSION"), exe.display());
+    let mcp = claude(&["mcp", "get", "claudeconnect"])?;
+    check(mcp.status.success(), "MCP server registered", "MCP server not registered: run `claudeconnect install`");
+    match plugin_enabled()? {
+        Some(true) => println!("[ok] plugin `connect` enabled"),
+        Some(false) => println!("[!]  plugin `connect` is disabled: run `claude plugin enable {PLUGIN}`"),
+        None => println!("[!]  plugin `connect` missing: run `claudeconnect install`"),
+    }
+    check(store::listening(), "automatic messages on", "automatic messages are off: run `claudeconnect on`");
+    if cfg!(windows) {
+        check(firewall_ok(&exe), "firewall rule in place", "no firewall rule, connections may be slower: run `claudeconnect firewall`");
+    }
+    for v in store::read_live() {
+        println!("     open session: {} (messages {})", v["project"].as_str().unwrap_or("?"), if v["channel"] == true { "arrive on their own" } else { "wait in the inbox" });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_files_are_valid() {
+        let root = std::env::temp_dir().join(format!("claudeconnect-test-{}", std::process::id()));
+        write_plugin(&root, Path::new(r"C:\some dir\claudeconnect.exe")).unwrap();
+        let read = |p: &str| serde_json::from_slice::<serde_json::Value>(&std::fs::read(root.join(p)).unwrap()).unwrap();
+        assert_eq!(read("connect/monitors/monitors.json")[0]["command"], "\"C:/some dir/claudeconnect.exe\" listen");
+        assert_eq!(read(".claude-plugin/marketplace.json")["plugins"][0]["name"], read("connect/.claude-plugin/plugin.json")["name"]);
+        assert_eq!(std::fs::read_dir(root.join("connect/commands")).unwrap().count(), COMMANDS.len());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
