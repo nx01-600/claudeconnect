@@ -27,7 +27,8 @@ irm https://raw.githubusercontent.com/nx01-600/claudeconnect/main/install.ps1 | 
 curl -fsSL https://raw.githubusercontent.com/nx01-600/claudeconnect/main/install.sh | sh
 ```
 
-The script downloads the latest prebuilt binary to `~/.claudeconnect/bin/`, then runs
+The script downloads the latest prebuilt binary to `~/.claudeconnect/bin/` (or over the copy you
+already have), then runs
 `claudeconnect install`, which:
 
 - registers the `claudeconnect` MCP server for your user (`claude mcp add --scope user`),
@@ -71,7 +72,32 @@ To pick the name a session has in rooms, start it with
 `claudeconnect claude --name nico-api` (any other argument goes to `claude` unchanged). That command
 uses Claude Code's channels preview, so it asks you to accept a "development channels" notice.
 
-Updating: run the one-liner from step 1 again, then restart open sessions.
+## Updating
+
+Either way updates the copy you already have, wherever it is, and keeps your rooms and permissions.
+Restart open Claude Code sessions afterwards.
+
+**With the one-liner**: run the command from step 1 again.
+
+**From a clone of this repository**, without depending on a release. It builds the code if you have
+Rust, and downloads the latest release if you don't:
+
+```powershell
+# Windows
+git pull
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+```sh
+# macOS / Linux
+git pull && sh install.sh
+```
+
+**Or let Claude Code do it**, by pasting this into a session:
+
+```text
+Update claudeconnect for me following the "Updating" section of https://github.com/nx01-600/claudeconnect/blob/main/docs/INSTALL.md
+```
 
 ## Building from source
 

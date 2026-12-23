@@ -43,6 +43,7 @@ claudeconnect firewall   # once, asks for admin: lets direct connections in
 curl -fsSL https://raw.githubusercontent.com/nx01-600/claudeconnect/main/install.sh | sh
 ```
 
+To update, run the same command again, or `git pull` and run `install.ps1` / `install.sh` from a clone.
 Building from source, uninstalling, and Windows toolchain notes: [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Use
